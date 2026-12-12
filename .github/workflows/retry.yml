@@ -1,0 +1,113 @@
+name: OCI retry
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: oci-retry
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+  issues: write
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install OCI CLI
+        run: pip install -q oci-cli
+
+      - name: Configure OCI CLI
+        env:
+          OCI_USER: ${{ secrets.OCI_USER }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.oci
+          printf '%s\n' "$OCI_PRIVATE_KEY" > ~/.oci/key.pem
+          chmod 600 ~/.oci/key.pem
+          {
+            echo "[DEFAULT]"
+            echo "user=$OCI_USER"
+            echo "fingerprint=$OCI_FINGERPRINT"
+            echo "tenancy=$OCI_TENANCY"
+            echo "region=ap-hyderabad-1"
+            echo "key_file=$HOME/.oci/key.pem"
+          } > ~/.oci/config
+          chmod 600 ~/.oci/config
+
+      - name: Try to launch instance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OCI_TENANCY: ${{ secrets.OCI_TENANCY }}
+          OCI_SUBNET: ${{ secrets.OCI_SUBNET }}
+          OCI_IMAGE: ${{ secrets.OCI_IMAGE }}
+          SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
+          USER_DATA_B64: ${{ secrets.USER_DATA_B64 }}
+          OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: 'True'
+        run: |
+          set -uo pipefail
+          NAME=ledgerfx-mt5-linux
+          AD="NHQR:AP-HYDERABAD-1-AD-1"
+          printf '%s\n' "$SSH_PUBKEY" > key.pub
+          printf '%s' "$USER_DATA_B64" | base64 -d > user-data.yaml
+
+          count=$(oci compute instance list --compartment-id "$OCI_TENANCY" \
+            --display-name "$NAME" --all \
+            --query 'length(data[?"lifecycle-state"!=`TERMINATED` && "lifecycle-state"!=`TERMINATING`])' \
+            --raw-output 2>err.txt) || { echo "Could not list instances:"; grep -E '"(code|message)"' err.txt; exit 1; }
+
+          if [ "${count:-0}" != "0" ]; then
+            echo "Instance already exists. Disabling this workflow."
+            gh workflow disable "OCI retry" --repo "$GITHUB_REPOSITORY" || true
+            exit 0
+          fi
+
+          for i in 1 2 3 4 5 6 7 8; do
+            echo "Attempt $i at $(date -u +%H:%M:%S) UTC"
+            if oci compute instance launch \
+                --availability-domain "$AD" \
+                --compartment-id "$OCI_TENANCY" \
+                --shape VM.Standard.A1.Flex \
+                --shape-config '{"ocpus": 2, "memoryInGBs": 12}' \
+                --subnet-id "$OCI_SUBNET" \
+                --image-id "$OCI_IMAGE" \
+                --display-name "$NAME" \
+                --assign-public-ip true \
+                --is-pv-encryption-in-transit-enabled true \
+                --instance-options '{"areLegacyImdsEndpointsDisabled": true}' \
+                --availability-config '{"recoveryAction": "RESTORE_INSTANCE"}' \
+                --ssh-authorized-keys-file key.pub \
+                --user-data-file user-data.yaml \
+                > launch.json 2>err.txt; then
+              echo "SUCCESS: instance launch accepted."
+              gh issue create --repo "$GITHUB_REPOSITORY" \
+                --title "Instance $NAME created" \
+                --body "The OCI instance launch was accepted at $(date -u). Check Compute > Instances in the OCI console. This workflow has been disabled." || true
+              gh workflow disable "OCI retry" --repo "$GITHUB_REPOSITORY" || true
+              exit 0
+            fi
+
+            if grep -qi "out of host capacity" err.txt; then
+              echo "No capacity yet."
+              sleep 60
+            elif grep -qiE "TooManyRequests|429" err.txt; then
+              echo "Rate limited, waiting 2 minutes."
+              sleep 120
+            else
+              echo "Different error, stopping:"
+              grep -E '"(code|message|status)"' err.txt || head -c 600 err.txt
+              exit 1
+            fi
+          done
+          echo "Still no capacity this round; the next scheduled run will try again."
