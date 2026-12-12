@@ -65,7 +65,7 @@ jobs:
           count=$(oci compute instance list --compartment-id "$OCI_TENANCY" \
             --display-name "$NAME" --all \
             --query 'length(data[?"lifecycle-state"!=`TERMINATED` && "lifecycle-state"!=`TERMINATING`])' \
-            --raw-output 2>err.txt) || { echo "Could not list instances. CLI output:"; head -c 1500 err.txt; exit 1; }
+            --raw-output 2>err.txt) || { echo "Could not list instances. CLI output:"; head -c 1500 err.txt; echo "::error title=OCI CLI error::$(head -c 900 err.txt | tr '\n' ' ' | tr -d '%')"; exit 1; }
 
           if [ "${count:-0}" != "0" ]; then
             echo "Instance already exists. Disabling this workflow."
