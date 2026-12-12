@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
+    inputs:
+      round_seconds:
+        description: 'How long one round keeps retrying (seconds)'
+        default: '2400'
 
 concurrency:
   group: oci-retry
@@ -17,7 +21,7 @@ permissions:
 jobs:
   launch:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 70
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -61,6 +65,7 @@ jobs:
           OCI_IMAGE: ${{ secrets.OCI_IMAGE }}
           SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
           USER_DATA_B64: ${{ secrets.USER_DATA_B64 }}
+          ROUND_SECONDS: ${{ inputs.round_seconds || '2400' }}
           OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: 'True'
           SUPPRESS_LABEL_WARNING: 'True'
         run: |
@@ -81,7 +86,10 @@ jobs:
             exit 0
           fi
 
-          for i in $(seq 1 45); do
+          i=0
+          end=$((SECONDS + ROUND_SECONDS))
+          while [ "$SECONDS" -lt "$end" ]; do
+            i=$((i+1))
             echo "Attempt $i at $(date -u +%H:%M:%S) UTC"
             if timeout 120 oci --no-retry compute instance launch \
                 --availability-domain "$AD" \
