@@ -34,6 +34,13 @@ jobs:
           OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
         run: |
           mkdir -p ~/.oci
+          # tolerate common paste mistakes: "user=" prefix, quotes, spaces, CR/LF
+          OCI_USER=$(printf '%s' "$OCI_USER" | tr -d ' \r\n"'"'"'' | sed 's/^user=//')
+          OCI_FINGERPRINT=$(printf '%s' "$OCI_FINGERPRINT" | tr -d ' \r\n"'"'"'' | sed 's/^fingerprint=//')
+          case "$OCI_USER" in
+            ocid1.user.*) ;;
+            *) echo "::error title=Bad OCI_USER secret::OCI_USER must be the user OCID starting with ocid1.user.oc1.. (not a username or email)"; exit 1 ;;
+          esac
           printf '%s\n' "$OCI_PRIVATE_KEY" > ~/.oci/key.pem
           chmod 600 ~/.oci/key.pem
           {
@@ -55,6 +62,7 @@ jobs:
           SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
           USER_DATA_B64: ${{ secrets.USER_DATA_B64 }}
           OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: 'True'
+          SUPPRESS_LABEL_WARNING: 'True'
         run: |
           set -uo pipefail
           NAME=ledgerfx-mt5-linux
